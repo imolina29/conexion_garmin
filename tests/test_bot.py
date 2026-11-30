@@ -687,7 +687,7 @@ def test_generate_report_logs_snapshot(monkeypatch, tmp_path, caplog):
 
 
 def test_morning_report_retries_sync_when_data_incomplete(monkeypatch, tmp_path):
-    """Morning report re-syncs once if today's data is incomplete (BB=0, no sleep)."""
+    """Morning report re-syncs multiple times until data is ready."""
     import json
     import bot
 
@@ -714,7 +714,7 @@ def test_morning_report_retries_sync_when_data_incomplete(monkeypatch, tmp_path)
     def fake_sync(uid):
         nonlocal sync_call_count
         sync_call_count += 1
-        if sync_call_count >= 2:
+        if sync_call_count >= 4:
             stats_file.write_text(json.dumps(complete_stats))
         else:
             stats_file.write_text(json.dumps(incomplete_stats))
@@ -723,13 +723,55 @@ def test_morning_report_retries_sync_when_data_incomplete(monkeypatch, tmp_path)
     monkeypatch.setattr(bot, "run_sync_safe", fake_sync)
     monkeypatch.setattr(bot, "call_gemini", lambda sys, usr: "reporte generado")
     monkeypatch.setattr(bot, "MORNING_DATA_RETRY_DELAY", 0)
+    monkeypatch.setattr(bot, "MORNING_DATA_MAX_RETRIES", 5)
 
     mock_bot = MagicMock()
     mock_bot.send_message = AsyncMock()
 
     asyncio.run(bot.generate_and_send_report(mock_bot, 42, "morning"))
 
-    assert sync_call_count >= 2, f"Expected re-sync, but sync was called {sync_call_count} time(s)"
+    assert sync_call_count >= 4, f"Expected multiple retries, but sync was called {sync_call_count} time(s)"
+    sent_text = mock_bot.send_message.call_args[1]["text"]
+    assert "83" in sent_text
+
+
+def test_morning_report_gives_up_after_max_retries(monkeypatch, tmp_path):
+    """Morning report generates with available data after max retries."""
+    import json
+    import bot
+
+    mgr = UserManager(users_dir=tmp_path)
+    mgr.create_user(42, "a@b.com", "pw")
+    monkeypatch.setattr(bot, "user_manager", mgr)
+    monkeypatch.setattr(bot, "last_sync", {})
+
+    stats_dir = mgr.stats_dir(42)
+    stats_dir.mkdir(parents=True, exist_ok=True)
+
+    incomplete_stats = {"stats": {"restingHeartRate": 53, "bodyBatteryAtWakeTime": 0}, "sleep": {}, "training_readiness": [], "hrv": {}}
+    today_str = bot.user_today(ZoneInfo("America/Bogota")).isoformat()
+    stats_file = stats_dir / f"{today_str}.json"
+
+    sync_call_count = 0
+
+    def fake_sync(uid):
+        nonlocal sync_call_count
+        sync_call_count += 1
+        stats_file.write_text(json.dumps(incomplete_stats))
+        return True
+
+    monkeypatch.setattr(bot, "run_sync_safe", fake_sync)
+    monkeypatch.setattr(bot, "call_gemini", lambda sys, usr: "reporte parcial")
+    monkeypatch.setattr(bot, "MORNING_DATA_RETRY_DELAY", 0)
+    monkeypatch.setattr(bot, "MORNING_DATA_MAX_RETRIES", 3)
+
+    mock_bot = MagicMock()
+    mock_bot.send_message = AsyncMock()
+
+    asyncio.run(bot.generate_and_send_report(mock_bot, 42, "morning"))
+
+    assert sync_call_count == 4, f"Expected 1 initial + 3 retries = 4, got {sync_call_count}"
+    mock_bot.send_message.assert_called_once()
 
 
 def test_generate_report_message_has_data_card_and_analysis(monkeypatch, tmp_path):

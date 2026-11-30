@@ -713,6 +713,7 @@ def _today_plan_section(user_id: int) -> str:
 
 
 MORNING_DATA_RETRY_DELAY = 120
+MORNING_DATA_MAX_RETRIES = 5
 
 
 async def generate_and_send_report(bot, user_id: int, report_type: str) -> None:
@@ -729,13 +730,17 @@ async def generate_and_send_report(bot, user_id: int, report_type: str) -> None:
     if report_type == "morning" and synced:
         today_str = today.isoformat()
         stats_file = user_manager.stats_dir(user_id) / f"{today_str}.json"
-        if stats_file.exists():
+        for attempt in range(MORNING_DATA_MAX_RETRIES):
+            if not stats_file.exists():
+                break
             today_stats = json.loads(stats_file.read_text())
-            if not is_morning_data_ready(today_stats):
-                logger.info("Morning data incomplete for user %d, retrying in %ds", user_id, MORNING_DATA_RETRY_DELAY)
-                await asyncio.sleep(MORNING_DATA_RETRY_DELAY)
-                last_sync.pop(user_id, None)
-                run_sync_safe(user_id)
+            if is_morning_data_ready(today_stats):
+                break
+            logger.info("Morning data incomplete for user %d, retry %d/%d in %ds",
+                        user_id, attempt + 1, MORNING_DATA_MAX_RETRIES, MORNING_DATA_RETRY_DELAY)
+            await asyncio.sleep(MORNING_DATA_RETRY_DELAY)
+            last_sync.pop(user_id, None)
+            run_sync_safe(user_id)
 
     data_card = build_report_data_card(
         user_manager.stats_dir(user_id),
